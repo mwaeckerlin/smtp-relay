@@ -1,14 +1,16 @@
-# Simple Postfix SMTP Relay
+# SMTP relay
 
-**Warning:** _Open relay!_ For internal use inside your own services, do not expose to public!
+**Give applications on a private network an outgoing SMTP server.**
 
-Docker image for unprotected open postfix SMTP relay server.
+This image runs a Postfix relay for applications that need to send email, including [Nextcloud](https://hub.docker.com/r/mwaeckerlin/nextcloud), [NodeBB](https://hub.docker.com/r/mwaeckerlin/nodebb) and [Gitea](https://hub.docker.com/r/gitea/gitea). It can deliver directly to recipients or hand messages to an upstream relay.
 
-This very basic image is intended to be used together with any other docker image that requires an SMTP server to send mails. E.g. I use it for [mwaeckerlin/nextcloud](https://hub.docker.com/r/mwaeckerlin/nextcloud), [mwaeckerlin/nodebb](https://hub.docker.com/r/mwaeckerlin/nodebb) or [gitea/gitea](https://hub.docker.com/r/gitea/gitea).
+**This is an open relay for trusted services.** Keep it on a private container network, restrict `MYNETWORKS` to its actual clients and leave its SMTP port unpublished to the internet.
 
-If you need `TLS`, just use [mwaeckerlin/smtp-relay-tls](https://hub.docker.com/r/mwaeckerlin/smtp-relay-tls).
+For TLS support, use [mwaeckerlin/smtp-relay-tls](https://hub.docker.com/r/mwaeckerlin/smtp-relay-tls).
 
-## Headless image
+## Administration
+
+### Runtime
 
 The image is headless: a small compiled `init` binary configures postfix from the environment and execs the postfix `master` daemon in container mode — there is no shell, no busybox and no package manager in the shipped image. `init --healthcheck` TCP-probes the SMTP listener on 127.0.0.1:25 and can be wired as a Docker healthcheck:
 
@@ -19,11 +21,11 @@ healthcheck:
 
 Trade-off: the container starts as root — the postfix master needs it to bind port 25 and manage the mail queue — and every postfix service then drops privileges to the unprivileged `postfix` user per master.cf.
 
-## Mail queue persistence
+### Queue persistence
 
 Postfix answers `250 Ok` as soon as a mail is safely written (fsync) into its queue — from that moment the server owns delivery and the sender never retries. A deferred mail (target greylisting, target briefly down) can sit in the queue for hours or days. **Map `/var/spool/postfix` to a named volume** (see `docker-compose.yml`), otherwise every container recreate or image update silently destroys accepted-but-undelivered mail.
 
-## The name this relay announces — set it, or the address gets blocklisted
+### Sender identity
 
 **Postfix greets every receiving server with `myhostname`, and without a name of your own that is the id of the container.** Docker fills the container hostname with the first twelve hex digits of the container id, postfix takes `myhostname` from it, and `smtp_helo_name = $myhostname` sends it out on every connection. A name like `d308e74f098d.localdomain` resolves nowhere.
 
@@ -71,7 +73,7 @@ and sign with DKIM through `OPENDKIM` below. The full records are in «SPF, DKIM
 
 A complete stack with Nextcloud and WordPress sending through this relay is in [`docker-compose.example.yml`](docker-compose.example.yml).
 
-## Relay networks and upstream relay
+### Networks and upstream
 
 - **`MYNETWORKS`** (default `127.0.0.1/32 192.168.0.0/16 172.16.0.0/12 10.0.0.0/8`): the client networks allowed to relay through this server, in postfix `mynetworks` syntax. Narrow it to the networks of the services that really send mail.
 - **`MAILHOST`** (default empty: postfix uses the container hostname): the name postfix announces to every receiving server. See the section above for which name belongs here.
@@ -79,18 +81,18 @@ A complete stack with Nextcloud and WordPress sending through this relay is in [
 
 Pinned by `tests/env-config.sh` (`npm test`), which reads the effective `postconf` value with and without each variable.
 
-## DNS blocklists
+### DNS blocklists
 
-The smtpd restrictions include DNSBL/RHSBL lookups (manitu, spamhaus). Set **`DISABLE_DNSBL`** to any non-empty value to strip them — for test or offline stacks whose resolver cannot answer the blocklist zones (each lookup would stall the SMTP dialogue until the resolver timeout). Trade-off: without the blocklists, known-bad senders are no longer rejected at connect time; leave it unset in production.
+This relay configures no DNSBL or RHSBL lookups by default. If a derived image adds `reject_rbl_client` or `reject_rhsbl_*` checks to its SMTP restrictions, setting **`DISABLE_DNSBL`** to any non-empty value removes those checks while retaining the other restrictions. The switch is unset by default. Disabling configured checks avoids their DNS lookups in an offline test stack and removes their sender filtering.
 
-## Delivery-affecting limits
+### Delivery limits
 
 Both limits are deliberately high by default and configurable — a legitimate mail must never bounce because of an artificial default:
 
 - **`MESSAGE_SIZE_LIMIT`** (bytes, default `107374182400` = 100 GiB, `0` = unlimited): maximum accepted message size; `mailbox_size_limit` is pinned to the same value.
 - **`SMTP_HARD_ERROR_LIMIT`** (default `20`, the postfix standard): hard SMTP protocol errors per session before the connection is dropped.
 
-## Input validation
+### Input validation
 
 Every environment value is whitelist-validated at start-up before it is fed to `postconf` — a malformed value (embedded newline, stray metacharacters, out-of-range number) aborts the start with a clear `invalid <VAR>` error instead of rendering a broken or unsafe configuration. Pinned by `tests/config-validation.sh` (`npm test`).
 
@@ -101,9 +103,9 @@ See also:
 - [mwaeckerlin/mailforward](https://hub.docker.com/r/mwaeckerlin/mailforward) for a simple mail forwarder without own inbox
 - [mwaeckerlin/postfix](https://hub.docker.com/r/mwaeckerlin/postfix) for a full featured postfix server
 
-## SPF, DKIM and DMARC
+### SPF, DKIM and DMARC
 
-### SPF (Sender Policy Framework)
+#### SPF
 
 SPF is DNS-only — no server-side configuration required. Add a TXT record to your domain:
 
@@ -117,7 +119,7 @@ Replace `~all` (softfail) with `-all` (hardfail) once all legitimate senders are
 
 ---
 
-### DKIM (DomainKeys Identified Mail)
+#### DKIM
 
 DKIM signing is optional. Connect this relay to an external OpenDKIM milter via the `OPENDKIM` environment variable:
 
@@ -148,7 +150,7 @@ To disable DKIM, leave `OPENDKIM` empty or unset.
 
 ---
 
-### DMARC (Domain-based Message Authentication, Reporting and Conformance)
+#### DMARC
 
 DMARC is DNS-only. Add a TXT record:
 
@@ -159,3 +161,12 @@ Value: v=DMARC1; p=none; rua=mailto:dmarc-reports@example.com
 ```
 
 Start with `p=none` to monitor, then move to `p=quarantine` or `p=reject`.
+
+## Development
+
+```bash
+npm run build
+npm test
+```
+
+The tests check the runtime image, configuration validation and environment overrides. [MailService](https://github.com/mwaeckerlin/mailservice) tests delivery through this relay with the other mail components.

@@ -1,4 +1,6 @@
-# Changelog
+- 2026-12-10 **3.5.7**
+    - The guide separates application configuration, relay administration and development while retaining network-access restrictions and the recorded Spamhaus findings.
+    - The tests build and remove the image through one script, and a push cancels the running pipeline of an earlier commit of the same branch.
 
 - 2026-10-30 **3.5.6**
     - The README and the start-up code say what was measured about the Spamhaus listing of 2026-10-27: the entry carried the container name, and Spamhaus names the address pool as the reason for the listing itself. On the removal, 2026-10-30, it answered that the address «is dynamic or CGNAT, and has a extremely poor reputation», blames the provider's open port 25 on that pool and expects the listing to return. A name of your own is one of two conditions for direct delivery and the only one this image can meet; the other is an address whose reputation you own.
